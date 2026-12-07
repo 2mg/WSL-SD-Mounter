@@ -1,0 +1,129 @@
+================================================================================
+WSL SD MOUNTER - AUTHORITATIVE SYS-TO-GUI INTERFACE CONTRACT (SYS v81 <-> GUI v120)
+Status: FROZEN / APPROVED v10 (Milestone 40 GUI v119 / SYS v80 untouched on disk)
+================================================================================
+
+1. PILLAR 1: AUTHORITATIVE DATA RECORDS & INVENTORY CONTRACT
+- Type Aliases (defined in wsl_sd_mounter_core.py, imported by WSL-SD-Mounter.py):
+  Record aliases (WindowsDiskRecord, WindowsPartitionRecord, UsbIpEndpointRecord, DiskMatchRecord, MountedSessionRecord, InventorySnapshot) are dict[str, Any]; DiskMatchMap is dict[str, DiskMatchRecord] keyed by disk_key(disk).
+
+1.1 WindowsPartitionRecord (Created by: SYS _query_wmi_all | Read by: SYS, GUI)
+- Required keys: DiskNumber (int), PartitionNumber (int), DriveLetter (str; empty str if unlettered), FileSystem (str), FileSystemLabel (str), PartitionType (str), GptType (str), MbrType (int), Size (int, bytes), IsSystem (bool), IsBoot (bool), AccessPaths (list[str]).
+- Optional / nullable keys: SizeRemaining (Optional[int], bytes; None when volume free space unavailable).
+
+1.2 WindowsDiskRecord (Created by: SYS _query_wmi_all, augmented by GUI recovered snapshot fallback | Read by: SYS, GUI)
+- Required keys: Number (int; -1 only for synthetic unlinked recovery row), UniqueId (str), PNPDeviceID (str), FriendlyName (str), SerialNumber (str; empty if absent/all-zeros/generic), BusType (str), PartitionStyle (str), Size (int, bytes), IsSystem (bool), IsBoot (bool), IsCurrentSystemDriveDisk (bool), StorageInventoryComplete (bool), StorageInventoryIncompleteSources (list[str]), Partitions (list[WindowsPartitionRecord]).
+- Optional / nullable keys: RecoveredOnly (Optional[bool]; True only when synthesized from MountedSessionRecord while Windows disk is absent).
+
+1.3 UsbIpEndpointRecord (Created by: SYS _parse_usbipd_list + _enrich_usbip_endpoints | Read by: SYS, GUI)
+- Required keys: busid (str), vid_pid (str; lowercase xxxx:xxxx or empty), description (str), state (str; Not shared | Shared | Attached | Persisted | Unknown), instance_id (str; empty when unconfirmed/ambiguous), serial (str; empty if unavailable), match_confidence (str; exact | unconfirmed | ambiguous).
+
+1.4 DiskMatchRecord & DiskMatchMap (DiskMatchMap = dict[str, DiskMatchRecord] keyed by disk_key(disk); Created by: SYS identify_all_devices(log_cb: Optional[Callable[..., None]] = None, status_cb: Optional[Callable[..., None]] = None, disks: Optional[list[WindowsDiskRecord]] = None, usb_devices: Optional[list[UsbIpEndpointRecord]] = None) -> DiskMatchMap | Read by: SYS, GUI)
+- Required keys: busid (str; empty when ambiguous or none), vid_pid (str), serial (str), instance_id (str), usb_transport_proven (bool), confidence (str; exact | unconfirmed | ambiguous | none), reason (str).
+
+1.5 MountedSessionRecord (Created by: SYS attach_and_mount / _reconcile_persisted_mounts | Updated by: SYS save_one_mount, save_pending_cleanup, safe_unmount | Read by: SYS, GUI)
+- Required keys: bus_id (str), distro (str), disk_key (str), disk_number (int), disk_name (str), vid_pid (str), serial (str), usb_instance_id (str), read_only (bool), mounted_paths (list[str]), mounted_devices (list[str]), mounted_part_numbers (list[int]; verified Linux kernel PARTN values, never enumeration indices; strictly positionally aligned with mounted_paths and mounted_devices), path_to_device (dict[str, str]; mounted_path -> dev_path), mount_stats (dict[str, dict[str, int]]; path -> {total_bytes, free_bytes}), usbip_detach_state (str; attached | detached | unknown; preserved on recovery), match_confidence (str; exact | unconfirmed | manual), stage2_verified (bool), status (str; active | pending_cleanup), cleanup_reason (str), disk_snapshot (Optional[dict[str, Any]]; Number, FriendlyName, Size, BusType, PartitionStyle, SerialNumber, PNPDeviceID), keepalive_pid (Optional[int]; None when recovered without keepalive), mounted_at (float).
+- Optional / nullable keys: recovered (Optional[bool]), recovery_source (Optional[str]; settings_and_live | live_proc_mounts).
+
+1.6 InventorySnapshot & get_full_inventory()
++ Signature: get_full_inventory(log_cb: Optional[Callable[..., None]] = None, status_cb: Optional[Callable[..., None]] = None) -> InventorySnapshot
++ Required keys: disks (list[WindowsDiskRecord]), orphan_partitions (list[WindowsPartitionRecord]; partitions whose DiskNumber is absent from disks; standalone unmapped volumes are omitted from tree rows), usbip_endpoints (list[UsbIpEndpointRecord]), usbip_available (bool), usbip_error (str), wmi_errors (list[str]), recovered_mounts (list[MountedSessionRecord]).
++ Failure behavior: WMI class failures populate wmi_errors and mark affected disks StorageInventoryComplete=False; usbipd failure sets usbip_available=False and usbip_error without raising.
+
+2. PILLAR 2: FOUR USB/PnP CONFIDENCE STATES & TWO-STAGE AMBIGUITY MATRIX
+- Local-Only Identification Rule: Zero downloaded hardware-ID databases and zero hardcoded VID/PID-to-vendor/device-name mappings; use only local Windows/WSL OS metadata.
+- Allowed Confidence States by Layer (strict): endpoint={exact, unconfirmed, ambiguous}; disk_match={exact, unconfirmed, ambiguous, none}; gui_selection={exact, unconfirmed, manual, ambiguous, none}.
+- Stage 1 Decision Matrix (Windows Disk -> BUSID in identify_all_devices + GUI selection):
+  1) exact: CM_Get_Parent PnP chain matches a unique usbipd endpoint InstanceId (and serial if both non-empty). Auto-fills BUSID; permits normal attach.
+  2) unconfirmed: Single unique VID:PID candidate in usbipd list with no colliding endpoints, without full InstanceId parent-chain confirmation. Auto-fills BUSID; GUI marks unverified and prompts for confirmation before attaching.
+  3) manual: User typed or edited BUSID manually. Physical Windows-disk-to-BUSID link is NOT independently verified; GUI marks manual/unverified and always requires explicit confirmation before attaching.
+  4) ambiguous: Multiple usbipd endpoints share VID:PID without unique InstanceId/serial disambiguation, OR multiple Windows disks map to the same endpoint. NEVER auto-fills BUSID, NEVER promotes to exact, and blocks automatic attachment until user manually enters and confirms a BUSID.
+  5) none: No USB/IP endpoint matched. BUSID stays blank; eligible USB/removable disks can still be selected for manual BUSID entry.
+- Stage 2 Independent Validation (Post-Attach WSL Block Device Discovery in attach_and_mount):
+  * Stage 1 exact NEVER bypasses Stage 2. Stage 2 always validates newly appeared WSL block devices independently:
+  * Step 2.1: Capture WSL /sys/block + lsblk baseline synchronously BEFORE usbipd attach. If baseline capture fails, abort immediately without calling usbipd attach.
+  * Step 2.2: After usbipd attach, inspect only newly appeared USB block devices (TRAN==usb or USB sysfs parent), extracting (dev_name, vid_pid, serial, usb_bus_path, scsi_lun_hctl, byte_size).
+  * Step 2.3: Require a trustworthy expected VID:PID (from endpoint or disk PNPDeviceID); if both endpoint and Windows PnP provide VID:PID or non-empty serial and they conflict, refuse immediately. If no trustworthy VID:PID exists, refuse immediately (never match on byte capacity alone). Filter candidates matching VID:PID (and USB serial when non-empty; missing serial is acceptable only when VID:PID plus sysfs USB parent/SCSI LUN H:C:T:L/byte capacity uniquely identifies 1 candidate).
+  * Step 2.4: If 0 candidates match OR >1 indistinguishable candidates remain (any unresolved ambiguity, including identical readers with no serial and identical capacity), REFUSE to mount and detach BUSID; if usbipd detach fails, persist MountedSessionRecord with status=pending_cleanup and cleanup_reason before raising RuntimeError.
+
+3. PILLAR 3: MANUAL BUSID FALLBACK & TRANSIENT usbipd list FAILURE RULES
+- Eligibility Gate: disk_usb_attach_block_reason(disk, match_results, allow_manual_busid=True) -> str returns empty string only when all 5 hardware safety guards pass (Size > 0, StorageInventoryComplete is True, not IsSystem/IsBoot/IsCurrentSystemDriveDisk, no child partition with IsSystem/IsBoot/DriveLetter==C, and BusType in {USB, SD, MMC} or usb_transport_proven).
+- Manual BUSID Format & Endpoint Validation:
+  * Syntax must match ^\d+-\d+(?:\.\d+)*$.
+  * When usbipd list succeeds: reject if BUSID is absent from endpoints, reject if already Attached (unless tracked by our active session), and reject if description indicates a non-storage USB class (HID/keyboard/mouse/audio/webcam/Bluetooth/Wi-Fi).
+  * When usbipd list fails transiently: allow manual attachment to proceed ONLY after an explicit confirmation dialog warning that live USB/IP endpoint state could not be verified; derive expected VID:PID and SerialNumber for Stage 2 from WindowsDiskRecord (PNPDeviceID / SerialNumber).
+  * Invariant: Manual BUSID selection never bypasses the 5 hardware safety guards or Stage 2 WSL block-device verification; user-supplied BUSIDs remain tagged confidence=manual (never promoted to exact/verified), and save_one_mount() persists an active MountedSessionRecord (status=active) ONLY after both usbipd attach and WSL partition mounting succeed (whereas failed rollback/detachment paths persist non-active status=pending_cleanup recovery records via dedicated save_pending_cleanup()).
+
+4. PILLAR 4: MOUNTING, 3-TIER FILESYSTEM POLICY, ROLLBACK & PER-DEVICE RECOVERY
+4.1 attach_and_mount()
++ Signature: attach_and_mount(log_cb: Optional[Callable[..., None]], status_cb: Optional[Callable[..., None]], disk: WindowsDiskRecord, bus_id: str, distro: str, read_only: bool = False, mount_name: Optional[str] = None, match_record: Optional[DiskMatchRecord] = None, usb_identity: Optional[UsbIpEndpointRecord] = None) -> MountedSessionRecord
++ Three-Tier Filesystem Policy:
+  1) supported_rw: {ext2, ext3, ext4, btrfs, xfs, f2fs, vfat, fat, msdos, exfat, ntfs, ntfs3} -> mounted rw unless read_only=True.
+  2) supported_ro: {iso9660, udf, hfsplus} -> automatically forced ro even when read_only=False.
+  3) unsupported: {swap, crypto_LUKS, LVM2_member} or unknown/empty FSTYPE -> explicitly skipped, never mounted.
++ Partition Identity & Partial-Mount Rollback:
+  * Records real Linux kernel partition number (PARTN from lsblk / sysfs partition), NEVER enumeration index.
+  * Tracks newly mounted targets created during the current operation. If a later partition fails to mount (or 0 supported partitions mount), attempts rollback (umount + findmnt verification + rmdir) of EVERY partition mounted by the current operation without touching pre-existing mounts; ONLY if all newly mounted partitions are confirmed unmounted does it attempt usbipd detach --busid (if any rollback umount or findmnt verification fails, it skips usbipd detach completely so a still-mounted filesystem is never detached); does NOT save an active record, and if rollback umount/verification or usbipd detach fails, persists MountedSessionRecord with status=pending_cleanup, remaining mounted_paths/devices, and cleanup_reason via save_pending_cleanup() before raising RuntimeError.
+  * Side effects on full success: calls save_one_mount(record) once all target partitions succeed and returns MountedSessionRecord.
+
+4.2 _reconcile_persisted_mounts() & Per-Device Recovery
++ Signature: _reconcile_persisted_mounts(endpoints: list[UsbIpEndpointRecord]) -> list[MountedSessionRecord]
++ Rules:
+  * Caches live /mnt/wsl/wsl-sd/* mounts per distro using explicit membership check (if d not in cache), never dict.setdefault() with an eager WSL call.
+  * Matches live mounts to persisted settings.json records by verified bus_id + distro + mounted_devices/paths.
+  * For attached BUSIDs without a settings.json record, matches live mounts ONLY when backing block device USB VID:PID/serial/bus unambiguously belongs to that single attached BUSID; never copies a distro-wide mount map across multiple BUSIDs.
+  * Prunes stale records whose mounts are gone and BUSID is detached.
+
+5. PILLAR 5: FLUSH, SAFE UNMOUNT, SAFE EJECT & SERIALIZED STATE PERSISTENCE
+5.1 flush_writes()
++ Signature: flush_writes(log_cb: Optional[Callable[..., None]], status_cb: Optional[Callable[..., None]], session: MountedSessionRecord, distro: str = "") -> dict[str, Any] (raises RuntimeError naming failed paths on failure; returns {ok: True, flushed_paths: list[str]} on success)
++ Failure behavior: Runs sync -f per mounted path inside WSL root namespace and checks every individual exit code; raises RuntimeError naming any failed path rather than silently succeeding.
+
+5.2 safe_unmount() & Tri-State USB/IP Attachment Status
++ Signature: safe_unmount(log_cb: Optional[Callable[..., None]], status_cb: Optional[Callable[..., None]], session: MountedSessionRecord, distro: str = "") -> dict[str, Any] (raises RuntimeError if umount/findmnt fails; returns {ok: bool, bus_id: str, unmounted_paths: list[str], usbip_detach_state: str, warning: str} where ok is True iff all paths are confirmed unmounted and usbip_detach_state == detached)
++ Pre-Unmount Flush Gate: Calls flush_writes() first; if flush_writes() fails, preserves the session record untouched, skips umount and usbipd detach, and raises RuntimeError.
++ Path Validation & Pre/Post findmnt Invariant:
+  * Validates every target path via PurePosixPath normalization is strictly a direct child of WSL_MOUNT_ROOT (/mnt/wsl/wsl-sd/<name>; rejects .., root, or outside paths).
+  * Runs BOTH findmnt checks per path: (1) pre-umount findmnt verifying mounted source matches recorded mounted_devices (skipping if already unmounted, refusing if mounted by an unrelated device), and (2) post-umount findmnt verifying the mount is gone before rmdir.
++ Tri-State USB/IP Detach (attached | detached | unknown):
+  * Queries usbipd state/list: if confirmed attached (and USB InstanceId matches when recorded), runs usbipd detach --busid; if confirmed detached, skips detach; if usbipd query fails (unknown state), attempts usbipd detach --busid as best-effort and if still unknown, PRESERVES the MountedSessionRecord in settings.json with usbip_detach_state=unknown so tracking is never silently lost.
+
+5.3 safe_eject()
++ Signature: safe_eject(log_cb: Optional[Callable[..., None]], status_cb: Optional[Callable[..., None]], session: MountedSessionRecord, distro: str = "", disk: Optional[WindowsDiskRecord] = None) -> dict[str, Any] (returns {ok: bool, bus_id: str, usbip_detach_state: str, windows_ejected: bool, eject_message: str} where ok is True iff safe_unmount returned ok=True and windows_ejected is True)
++ Behavior: Calls safe_unmount() first and proceeds to Windows PnP ejection ONLY when safe_unmount() returns ok=True (confirming all paths unmounted and usbip_detach_state == detached; aborting otherwise), locates Windows PnP DevNode via CM_Locate_DevNodeW, and polls CM_Request_Device_EjectW up to 6 attempts (0.25s backoff), reporting veto type/name if Windows vetoes ejection.
+
+5.4 Serialized & Corruption-Safe Persistence
++ All read-modify-write state updates (save_one_mount, save_pending_cleanup, save_vmmem_owned, save_persisted_settings) acquire a module-level _STATE_LOCK (threading.RLock) around read -> modify -> atomic write (mkstemp + fsync + os.replace).
++ If settings.json contains malformed JSON, _read_state() copies it to settings.json.corrupt and returns a _corrupt sentinel so subsequent writes do NOT silently overwrite recoverable state without backing up first.
+
+6. PILLAR 6: WSL OWNERSHIP, TRI-STATE vmmem & SHUTDOWN REPORTING
+6.1 is_vmmem_running()
++ Signature: is_vmmem_running() -> Optional[bool]
++ Return semantics: True if vmmem/vmmemWSL process > 1024 KB is active; False if tasklist succeeded and no active vmmem > 1024 KB exists; None if tasklist failed or could not be parsed (unknown state).
+
+6.2 Keepalive & Stop WSL VM
++ ensure_wsl_keepalive(distro: str) -> int and stop_wsl_keepalive(distro: str) -> bool share a single _find_keepalive_pids(distro) /proc/[0-9]*/cmdline scanner.
++ stop_wsl_vm(log_cb: Optional[Callable[..., None]] = None, status_cb: Optional[Callable[..., None]] = None, entries: Optional[list[MountedSessionRecord]] = None) -> dict[str, Any] returns {ok: bool, vm_state: str (stopped | running | unknown), service_state: str (stopped | running | skipped | unknown), remaining_mounts: int, message: str}.
+  * Flushes and normally unmounts active /mnt/wsl/wsl-sd/* paths, validates path/mounted-source identity, flushes writes, and runs verified normal umount + findmnt checks (never using lazy umount -l; if flush, validation, or normal umount fails—including target busy—preserves the session as status=pending_cleanup, skips USB/IP detachment for that session, increments remaining_mounts, and continues best-effort cleanup on other sessions), detaches BUSIDs, and stops keepalives + deletes a session record ONLY when both its WSL mounts and USB/IP attachment are confirmed gone (if mounts or USB/IP attachment remain unresolved, preserves the session as status=pending_cleanup via save_pending_cleanup() with its keepalive_pid intact and leaves its keepalive running so WSL stays alive for recovery); refuses to run wsl --shutdown if remaining_mounts > 0 or any usbip_detach_state != detached; clears vmmem_owned ONLY when vm_state == stopped; ok is True iff remaining_mounts == 0, all relevant USB/IP attachments are confirmed detached (usbip_detach_state == detached), and vm_state == stopped.
++ shutdown_wsl_if_owned(owned: bool, has_mounts: bool = False, log_cb: Optional[Callable[..., None]] = None) -> dict[str, Any]: Refuses shutdown if persisted state is corrupt or unreadable (never treating unreadable state as empty mounts); calls wsl --shutdown ONLY when owned is True, has_mounts is False, and verified persisted mounts are empty, returning {ok: bool, attempted: bool, vm_state: str (stopped | running | unknown), owned_cleared: bool, reason: str} where ok and owned_cleared are True iff attempted is True and vm_state == stopped.
+
+7. PILLAR 7: GUI LIFECYCLE, OWNERSHIP GUARD & STRICT MANUAL RESCANNING
+7.0 Worker Callback Contract: GUI Worker(QThread) invokes Worker-managed background entrypoints (get_full_inventory, identify_all_devices, attach_and_mount, flush_writes, safe_unmount, safe_eject, stop_wsl_vm, and adapted get_wsl_distros) as function(log_cb, status_cb, *args) -> result, routing raised exceptions to Worker.failed and returned results to Worker.completed. Direct/synchronous/internal helpers (ensure_wsl_keepalive, stop_wsl_keepalive, shutdown_wsl_if_owned, is_vmmem_running) are exempt and use their own documented signatures.
+
+7.1 WSL Ownership Guard (_prewarm_distro)
++ startup() queries is_vmmem_running() -> Optional[bool] synchronously before starting WSL. vmmem_owned_by_us is set True ONLY when is_vmmem_running() returned False (confirmed not running) and this app subsequently started WSL.
++ _prewarm_distro(distro) NEVER sets vmmem_owned_by_us = True on its own; it only runs ensure_wsl_keepalive(distro) + modprobe vhci_hcd when distro matches current selection and _quitting_unmount is False.
+
+7.2 Controlled closeEvent() & _quitting_unmount State Machine
++ _allow_close is NEVER set True before asynchronous unmounting completes.
++ When mounts exist on close and Quit ignores mounts is False:
+  * Prompts Unmount & Quit / Keep Mounted & Quit / Cancel (unless Automatically close mounts is checked).
+  * On Unmount & Quit: sets self._quitting_unmount = True, disables controls, suppresses _prewarm_distro(), and unmounts active sessions sequentially. If ANY unmount fails or returns usbip_detach_state=unknown, clears self._quitting_unmount = False, re-enables UI, and aborts close. Once all mounts cleanly unmount, runs bounded synchronous final cleanup (shutdown_wsl_if_owned) without nested QApplication.processEvents(), sets self._allow_close = True, and accepts close.
+  * On Keep Mounted & Quit: runs bounded synchronous flush_writes() + ensure_wsl_keepalive() per active session (preserving session records on flush failure), sets self._allow_close = True, and accepts close.
+
+7.3 Strict Manual-Only Rescanning & Stale Inventory Reconciliation
++ Exactly ONE automatic inventory scan runs at startup.
++ WM_DEVICECHANGE (0x8000/0x8004/0x0007) NEVER triggers an automatic scan; it only updates the status line to: USB device change detected - press Rescan when ready.
++ stop_wsl_completed() clears confirmed-stopped mounts without auto-triggering a background scan (unless user presses Rescan).
++ scan_completed() reconciles in-memory self.mounted against recovered_mounts, pruning stale records that reconciliation proved are no longer mounted or attached.
+================================================================================

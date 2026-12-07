@@ -1,0 +1,34 @@
+================================================================================
+WSL SD MOUNTER - MASTER PROJECT DOCUMENTATION & AI HANDOVER
+Current Reference Snapshot: GUI v132 - SYS v94 - Milestone 50
+================================================================================
+
+1. PURPOSE & WORKFLOW RULES
+- Single source of truth for WSL SD Mounter. Read completely before modifying code.
+- Rule #1 (Full-File Integrity): Never truncate, abbreviate, or use placeholders. Verify file edits with line count, byte size, and SHA-256.
+- Rule #2 (Versions): Dynamic title f"GUI v{GUI_VERSION} - SYS v{SYS_VERSION} - {GUI_RELEASE_DATE}" (no BETA tag); increment GUI_VERSION/SYS_VERSION/Milestone ## on edits.
+- Rule #3 (Zero Functional Regressions): Preserve all error handling, safety guards, UAC elevation, atomic JSON state, and verified UI behavior.
+- Rule #4 (Update Docs): Keep documentation.txt lean (<= 55 lines) and aligned whenever versions, milestones, or structure change.
+- Rule #5 (Banners & Pacing): Start every response with a high-contrast status banner: green (I'M DONE) at top when answering/finishing, orange (I WANT YOU TO DO THIS) directly above any command/test block, and red (STOP / WARNING) on errors/blockers. See Section 5 for contributor rendering. One logical step per turn.
+- Rule #6 (True One-Liners & Output Capture): Keep PowerShell commands strictly single-line (< 950 chars, zero literal newlines, no backslash-quote escapes, no $ vars inside double quotes), ending with: 2>&1 | Out-String | Tee-Object -Variable o | clip; OK docs 1/3
+
+
+2. REPOSITORY STRUCTURE & ROLES
+- WSL-SD-Mounter.py (SYS v94 + GUI v132, 2,040 lines): Unified single-file app (Section 1: System/Backend Engine; Section 2: PySide6/Qt6 GUI Frontend).
+- runtime/ & dependencies/: Embedded CPython 3.13.17 with PySide6 6.12.0 and pywin32 312.
+- final_spec.txt (v10): Frozen authoritative SYS-to-GUI interface contract.
+- Runtime files (exclude from clean ZIPs): settings.json (+ settings.json.corrupt backup) and status.log.
+
+3. ARCHITECTURE & SAFETY INVARIANTS (MUST PRESERVE)
+- Whole-Disk Only & Two-Stage Identity: Attaches whole-disk BUSID only; Stage 1 CfgMgr32 PnP parent chain; Stage 2 WSL block-device VID:PID/serial/size verification.
+- 3-Tier FS, Keepalive & Distinct Ops: rw {ext2..4,btrfs,xfs,f2fs,vfat,fat,msdos,exfat,ntfs,ntfs3}; ro {iso9660,udf,hfsplus}; skip {swap,crypto_LUKS,LVM2_member}. Claims vmmem_owned only when no active vmmem (>1024 KB) is running.
+
+4. MILESTONE HISTORY & ROADMAP
+- M01-M43 [COMPLETED - GUI v126 / SYS v89]: Full engine, CfgMgr32 PnP, frozen final_spec.txt, single-file consolidation, multi-LUN card-reader matching, async closeEvent.
+- M44-M49 [COMPLETED - GUI v131 / SYS v93]: Commented 1.1..2.8 subsections, standalone WSL-SD-Mounter.exe + .ico, explorer shortcuts, stop_wsl_vm.
+- M50 [COMPLETED - GUI v132 / SYS v94]: INI-style 8-key settings.json ("on"/"off" toggles + "no"/custom mount_name persistence).
+
+5. CONTRIBUTOR & AI MODEL-SPECIFIC FORMATTING
+- General: Keep edits atomic and aligned with final_spec.txt. Render Rule #5 banners (I'M DONE, I WANT YOU TO DO THIS, STOP / WARNING) in high-contrast colors.
+- Gemini (KaTeX): Top: \colorbox{#34A853}{\color{#FFFFFF}\raisebox{0pt}[14pt][6pt]{\textbf{\textsf{\hspace{14pt}I'M DONE\hspace{14pt}}}}} | Action: \colorbox{#FB8C00}{\color{#FFFFFF}\raisebox{0pt}[14pt][6pt]{\textbf{\textsf{\hspace{14pt}I WANT YOU TO DO THIS\hspace{14pt}}}}} | Error: \colorbox{#EA4335}{\color{#FFFFFF}\raisebox{0pt}[14pt][6pt]{\textbf{\textsf{\hspace{14pt}STOP / WARNING\hspace{14pt}}}}}. Keep inline code blocks <= 95 lines.
+================================================================================
