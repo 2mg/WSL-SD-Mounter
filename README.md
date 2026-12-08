@@ -13,10 +13,9 @@
 3. **Mounts & Exposes Folders**: Mounts `ext2/3/4`, `btrfs`, `xfs`, `f2fs`, `vfat`, `exfat`, `ntfs`, `iso9660`, `udf`, and `hfsplus` under `/mnt/wsl/wsl-sd/` (`\\wsl.localhost\<Distro>\mnt\wsl\wsl-sd\`).
 4. **Clean Unmount & Eject**: Flushes buffers (`sync`), unmounts with `findmnt` verification, detaches USB/IP, and requests Windows PnP safe removal.
 
-## Downloads (Releases)
+## Downloads
 
-- **`WSL-SD-Mounter-x64.zip`** — 64-bit Windows (`GUI v132 - SYS v94`, CPython 3.13.17 x64 + PySide6)
-- **`WSL-SD-Mounter-x86.zip`** — 32-bit Windows (`GUI v133 - SYS v95`, CPython 3.13.13 win32 + PyQt5 + WoW64)
+Grab the latest **x64 (`WSL-SD-Mounter-x64.zip`)** or **x86 (`WSL-SD-Mounter-x86.zip`)** build on the [Latest Release](https://github.com) page.
 
 ## Requirements
 
