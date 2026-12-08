@@ -1,5 +1,5 @@
 ############################################################################
-# SECTION 1: SYSTEM / BACKEND ENGINE (SYS v93)
+# SECTION 1: SYSTEM / BACKEND ENGINE (SYS v95)
 ############################################################################
 from __future__ import annotations
 import atexit, csv, ctypes, json, os, re, shutil, signal, subprocess, sys, tempfile, threading, time
@@ -7,7 +7,7 @@ import ctypes.wintypes as wt
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Optional
 import pythoncom, win32com.client
-SYS_VERSION = 94
+SYS_VERSION = 95
 APP_NAME = "WSL SD Mounter"
 BASE_DIR = Path(__file__).resolve().parent if "__file__" in globals() else Path(sys.executable).resolve().parent
 APP_STATE_FILE = BASE_DIR / "settings.json"
@@ -645,7 +645,7 @@ def attach_and_mount(log_cb: Optional[Callable[..., None]], status_cb: Optional[
 cfg = json.loads(sys.argv[1])
 root, slug, ro = cfg['root'], cfg['slug'], cfg['ro']
 rw_fs, ro_fs = set(cfg['rw_fs']), set(cfg['ro_fs'])
-mounted, stats, used = [], {}, set()
+mounted, skipped, stats, used = [], {}, {}, set()
 def rollback(msg):
  ok_all = True
  for item in reversed(mounted):
@@ -658,8 +658,15 @@ def rollback(msg):
 for idx, n in enumerate(cfg['targets'], 1):
  path = n.get('path') or ''; fs = str(n.get('fstype') or '').strip().lower()
  if not fs and n.get('type') == 'part':
-  fs = subprocess.run(['blkid', '-o', 'value', '-s', 'TYPE', path], capture_output=True, text=True).stdout.strip().lower()
- if fs not in rw_fs and fs not in ro_fs: continue
+  fs = subprocess.run(['blkid', '-p', '-o', 'value', '-s', 'TYPE', path], capture_output=True, text=True).stdout.strip().lower()
+ pno_s = str(n.get('partn') or '').strip()
+ if not pno_s.isdigit():
+  bn = os.path.basename(path); sp = f'/sys/class/block/{bn}/partition'
+  pno_s = open(sp).read().strip() if os.path.exists(sp) else '0'
+ pno = int(pno_s) if pno_s.isdigit() else 0
+ if fs not in rw_fs and fs not in ro_fs:
+  if pno > 0: skipped[str(pno)] = {'path': path, 'fs': fs, 'reason': f'Not mounted (unsupported: {fs})' if fs else 'Not mounted (no filesystem)'}
+  continue
  pno_s = str(n.get('partn') or '').strip()
  if not pno_s.isdigit():
   bn = os.path.basename(path); sp = f'/sys/class/block/{bn}/partition'
@@ -684,7 +691,7 @@ for idx, n in enumerate(cfg['targets'], 1):
   mounted.append([path, fs, td, pno])
  except Exception as exc: rollback(f'Mount failed on {path}: {exc}')
 if not mounted: rollback('Zero supported partitions could be mounted.')
-print(json.dumps({'ok': True, 'mounted': mounted, 'stats': stats}))"""
+print(json.dumps({'ok': True, 'mounted': mounted, 'skipped': skipped, 'stats': stats}))"""
     rc, out, err = _wsl_root_ns_python(distro, py_mnt, json.dumps(cfg), timeout=20.0)
     if rc != 0 or not out.strip(): _abort_detach(f"WSL mount probe failed: {err.strip() or out.strip()}")
     res_obj = json.loads(out.strip().splitlines()[-1])
@@ -693,13 +700,16 @@ print(json.dumps({'ok': True, 'mounted': mounted, 'stats': stats}))"""
         if res_obj.get("rollback_ok"): _abort_detach(str(res_obj.get("error") or "Mount failed"))
         save_pending_cleanup({"bus_id": bus_id, "distro": distro, "disk_key": disk_key(disk), "disk_number": int(disk.get("Number", -1)), "disk_name": str(disk.get("FriendlyName") or ""), "vid_pid": exp_vp, "serial": exp_ser, "usb_instance_id": str(ep.get("instance_id") or ""), "read_only": bool(read_only), "mounted_paths": [x[2] for x in rem_m], "mounted_devices": [x[0] for x in rem_m], "mounted_part_numbers": [int(x[3]) for x in rem_m], "path_to_device": {x[2]: x[0] for x in rem_m}, "mount_stats": {}, "usbip_detach_state": "attached", "match_confidence": str((match_record or {}).get("confidence") or "manual"), "stage2_verified": True, "disk_snapshot": dict(disk), "keepalive_pid": ka_pid, "mounted_at": time.time()}, f"Rollback incomplete: {res_obj.get('error')}")
         raise RuntimeError(f"Mount failed and rollback left active mounts: {res_obj.get('error')}")
-    specs = res_obj.get("mounted") or []; stats_obj = dict(res_obj.get("stats") or {})
+    specs = res_obj.get("mounted") or []; skip_obj = dict(res_obj.get("skipped") or {}); stats_obj = dict(res_obj.get("stats") or {})
+    if log_cb:
+        for k_p, v_s in sorted(skip_obj.items(), key=lambda x: int(x[0])):
+            log_cb(f"Skipped Partition {k_p} ({v_s.get('path','')}): {v_s.get('reason','')}.", "INFO")
     m_paths = [x[2] for x in specs]; m_devs = [x[0] for x in specs]; m_pnums = [int(x[3]) for x in specs]
     inst_id = str(ep.get("instance_id") or "")
     if not inst_id:
         live_st = next((d for d in _usbipd_state_devices() if str(d.get("BusId") or "") == bus_id), {})
         inst_id = str(live_st.get("InstanceId") or "")
-    entry: MountedSessionRecord = {"bus_id": bus_id, "distro": distro, "disk_key": disk_key(disk), "disk_number": int(disk.get("Number", -1)), "disk_name": str(disk.get("FriendlyName") or ""), "vid_pid": exp_vp, "serial": exp_ser, "usb_instance_id": inst_id, "read_only": bool(read_only), "mounted_paths": m_paths, "mounted_devices": m_devs, "linux_devices": m_devs, "mounted_part_numbers": m_pnums, "path_to_device": dict(zip(m_paths, m_devs)), "mount_stats": stats_obj, "mounted_stats": stats_obj, "usbip_detach_state": "attached", "match_confidence": str((match_record or {}).get("confidence") or "manual"), "stage2_verified": True, "status": "active", "cleanup_reason": "", "disk_snapshot": dict(disk), "keepalive_pid": ka_pid, "mounted_at": time.time()}
+    entry: MountedSessionRecord = {"bus_id": bus_id, "distro": distro, "disk_key": disk_key(disk), "disk_number": int(disk.get("Number", -1)), "disk_name": str(disk.get("FriendlyName") or ""), "vid_pid": exp_vp, "serial": exp_ser, "usb_instance_id": inst_id, "read_only": bool(read_only), "mounted_paths": m_paths, "mounted_devices": m_devs, "linux_devices": m_devs, "mounted_part_numbers": m_pnums, "path_to_device": dict(zip(m_paths, m_devs)), "skipped_parts": skip_obj, "mount_stats": stats_obj, "mounted_stats": stats_obj, "usbip_detach_state": "attached", "match_confidence": str((match_record or {}).get("confidence") or "manual"), "stage2_verified": True, "status": "active", "cleanup_reason": "", "disk_snapshot": dict(disk), "keepalive_pid": ka_pid, "mounted_at": time.time()}
     save_one_mount(entry, remove=False)
     return entry
 # === 1.10 FLUSH, PRE/POST FINDMNT UNMOUNT, PNP EJECT & WSL STOP ===
@@ -868,10 +878,10 @@ def install_graceful_exit_handlers():
             if ctypes.WinDLL("kernel32", use_last_error=True).SetConsoleCtrlHandler(_win_ctrl, True): _WIN_CTRL_HANDLER = _win_ctrl
         except Exception: pass
 ############################################################################
-# SECTION 2: PYSIDE6 / QT6 GUI FRONTEND (GUI v131)
+# SECTION 2: PYSIDE6 / QT6 GUI FRONTEND (GUI v133)
 ############################################################################
-GUI_VERSION = 132
-GUI_RELEASE_DATE = "2026-12-07"
+GUI_VERSION = 133
+GUI_RELEASE_DATE = "2026-12-08"
 GUI_BUILD_LABEL = f"GUI v{GUI_VERSION} - SYS v{SYS_VERSION} - {GUI_RELEASE_DATE}"
 WHOLE_DISK_ROW_HEIGHT = 24  # The top-level disk row; partition rows keep their compact default.
 try:
@@ -1223,7 +1233,7 @@ class MainWindow(QMainWindow):
         m_ent = self.mounted.get(busid) if busid else None
         m_paths = list(m_ent.get("mounted_paths") or []) if isinstance(m_ent, dict) else []
         m_nums = list(m_ent.get("mounted_part_numbers") or []) if isinstance(m_ent, dict) else []
-        m_map = dict(zip(m_nums, [mp.rsplit('/', 1)[-1] for mp in m_paths]))
+        m_map = dict(zip(m_nums, [mp.rsplit('/', 1)[-1] for mp in m_paths])); s_map = dict(m_ent.get("skipped_parts") or {}) if isinstance(m_ent, dict) else {}
         sparts = sorted(disk.get('Partitions') or [], key=lambda x: int(x.get('Number') or 0))
         dltrs = self._unique_text([v.get('DriveLetter') for pt in sparts for v in (pt.get('Volumes') or [])] + [pt.get('DriveLetter') for pt in sparts])
         ddrv = (', ').join([mp.rsplit('/', 1)[-1] for mp in m_paths]) if m_paths else ((', ').join(x.rstrip(':')+':' for x in dltrs) or '-')
@@ -1243,6 +1253,10 @@ class MainWindow(QMainWindow):
                 if vs or vr or vh:
                     bits.append(' / '.join(x for x in (f'Volume {vs / (1024 ** 3):.2f} GB' if vs else '', f'{vr / (1024 ** 3):.2f} GB free' if vr else '', vh) if x))
             pno_i = int(part.get('Number') or 0)
+            sk_i = s_map.get(str(pno_i))
+            if isinstance(sk_i, dict):
+                fss = [fs_label(str(sk_i.get('fs') or ''))]
+                if sk_i.get('reason'): bits.append(str(sk_i['reason']))
             p_mounted = bool(m_ent) and (pno_i in m_nums if m_nums else True)
             m_lbl = m_map.get(pno_i, '')
             drv_txt = m_lbl or ((', ').join(x.rstrip(':')+':' for x in ltrs) or '-')
