@@ -19,7 +19,7 @@ Grab the latest **x64 (`WSL-SD-Mounter-x64.zip`)** or **x86 (`WSL-SD-Mounter-x86
 
 ## Requirements
 
-- Windows 10/11 with **WSL 2**, **[usbipd-win](https://github.com)**, and Administrator privileges.
+- Windows 10/11 with **WSL 2**, **[usbipd-win](https://github.com/dorssel/usbipd-win)**, and Administrator privileges.
 
 ## License
 
