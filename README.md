@@ -15,7 +15,7 @@
 
 ## Downloads
 
-Grab the latest **x64 (`WSL-SD-Mounter-x64.zip`)** or **x86 (`WSL-SD-Mounter-x86.zip`)** build on the [Latest Release](https://github.com) page.
+Grab the latest **x64 (`WSL-SD-Mounter-x64.zip`)** or **x86 (`WSL-SD-Mounter-x86.zip`)** build on the [Latest Release](https://github.com/2mg/WSL-SD-Mounter/releases) page.
 
 ## Requirements
 
